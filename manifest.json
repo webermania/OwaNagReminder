@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Outlook Naggy Reminders",
   "description": "Persistent, unignorable popup reminders for Outlook Web. Never miss a meeting again.",
-  "version": "0.1",
+  "version": "0.2",
   "permissions": [
     "notifications",
     "alarms",
@@ -12,7 +12,8 @@
   ],
   "host_permissions": [
     "https://*.outlook.office.com/*",
-    "https://outlook.office365.com/*"
+    "https://outlook.office365.com/*",
+    "https://outlook.cloud.microsoft/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -36,7 +37,8 @@
     {
       "matches": [
         "https://*.outlook.office.com/*",
-        "https://outlook.office365.com/*"
+        "https://outlook.office365.com/*",
+        "https://outlook.cloud.microsoft/*"
       ],
       "js": [
         "content.js"
@@ -52,7 +54,8 @@
       ],
       "matches": [
         "https://*.outlook.office.com/*",
-        "https://outlook.office365.com/*"
+        "https://outlook.office365.com/*",
+        "https://outlook.cloud.microsoft/*"
       ]
     }
   ]

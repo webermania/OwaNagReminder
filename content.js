@@ -12,7 +12,30 @@ console.log("[NaggyOutlook] content script loaded", { runtimeId: chrome.runtime?
   (document.documentElement || document.head || document.body).appendChild(s);
 })();
 
+// page_hook.js announces each payload twice, over postMessage and over a CustomEvent,
+// so that a page which breaks one channel does not break both. Forward only the first
+// of the pair to the background.
+let lastForwarded = { key: "", at: 0 };
+
+function isDuplicate(data) {
+  let key;
+  try {
+    key = JSON.stringify(data);
+  } catch (_e) {
+    return false;
+  }
+  const now = Date.now();
+  if (key === lastForwarded.key && now - lastForwarded.at < 2000) return true;
+  lastForwarded = { key, at: now };
+  return false;
+}
+
 function forwardRemindersToBackground(data, source) {
+  if (isDuplicate(data)) {
+    console.log("[NaggyOutlook] skipping duplicate reminders payload from", source);
+    return;
+  }
+
   console.log("[NaggyOutlook] content forwarding reminders to background from", source, data);
 
   if (!chrome.runtime?.id) {
@@ -26,7 +49,7 @@ function forwardRemindersToBackground(data, source) {
       payload: data
     });
   } catch (e) {
-    console.error("[NaggyOutlook] sendMessage failed:", e);
+    console.warn("[NaggyOutlook] sendMessage failed:", e);
   }
 }
 
@@ -36,42 +59,14 @@ window.addEventListener("message", function onMessage(event) {
   const msg = event.data;
   if (!msg || msg.type !== "OUTLOOK_GET_REMINDERS") return;
 
-  console.log("[NaggyOutlook] content script received OUTLOOK_GET_REMINDERS via postMessage", msg.data);
-
-  forwardRemindersToBackground(msg.data, 'postMessage');
+  forwardRemindersToBackground(msg.data, "postMessage");
 });
 
 // Also listen for the in-page custom event bridge
-window.addEventListener('OUTLOOK_GET_REMINDERS_INTERNAL', function (e) {
+window.addEventListener("OUTLOOK_GET_REMINDERS_INTERNAL", function (e) {
   try {
-    console.log('[NaggyOutlook] content script received OUTLOOK_GET_REMINDERS_INTERNAL', e.detail);
-    forwardRemindersToBackground(e.detail, 'customEvent');
+    forwardRemindersToBackground(e.detail, "customEvent");
   } catch (err) {
-    console.error('[NaggyOutlook] error handling internal reminders event', err);
-  }
-});
-
-// Listen for messages coming from page_hook.js
-window.addEventListener("message", function onMessage(event) {
-  if (event.source !== window) return;
-  const msg = event.data;
-  if (!msg || msg.type !== "OUTLOOK_GET_REMINDERS") return;
-
-  console.log("[NaggyOutlook] content script received OUTLOOK_GET_REMINDERS");
-
-  if (!chrome.runtime?.id) {
-    console.log("[NaggyOutlook] Extension context invalidated (runtime.id missing). Removing listener.");
-    window.removeEventListener("message", onMessage);
-    return;
-  }
-
-  try {
-    chrome.runtime.sendMessage({
-      type: "REMINDERS_FROM_OUTLOOK",
-      payload: msg.data
-    });
-  } catch (e) {
-    console.log("[NaggyOutlook] Extension context invalidated (sendMessage failed). Removing listener.");
-    window.removeEventListener("message", onMessage);
+    console.warn("[NaggyOutlook] error handling internal reminders event", err);
   }
 });
