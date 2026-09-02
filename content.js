@@ -5,6 +5,13 @@ console.log("[NaggyOutlook] content script loaded", { runtimeId: chrome.runtime?
   const src = chrome.runtime.getURL("page_hook.js");
   const s = document.createElement("script");
   s.src = src;
+  // Single source of truth for the build number: page_hook.js runs in the page
+  // world and cannot reach chrome.runtime, so hand it the manifest version.
+  try {
+    s.dataset.naggyBuild = chrome.runtime.getManifest().version;
+  } catch (_e) {
+    // Orphaned content script (extension reloaded under an open tab).
+  }
   s.onload = () => {
     console.log("[NaggyOutlook] page_hook.js injected");
     s.remove();

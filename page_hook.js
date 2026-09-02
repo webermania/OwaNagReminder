@@ -1,7 +1,24 @@
 // page_hook.js
-console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
-
 (function () {
+  // Stamped by content.js from the manifest version. An extension reload does not
+  // re-inject content scripts into open tabs, so a tab opened before an update
+  // keeps running the previous build of this file, complete with its old fetch
+  // wrapper and its old log lines. Printing the build makes that obvious in the
+  // page console instead of looking like the fix did not take.
+  const build =
+    (document.currentScript && document.currentScript.dataset.naggyBuild) || "unknown";
+
+  if (window.__naggyHookBuild) {
+    console.log(
+      "[NaggyOutlook] page_hook.js build", build,
+      "not patching: build", window.__naggyHookBuild, "already hooked this page"
+    );
+    return;
+  }
+  window.__naggyHookBuild = build;
+
+  console.log("[NaggyOutlook] page_hook.js build", build, "loaded – patching fetch and XHR");
+
   // How long a captured reminders payload stays "fresh" before we go and ask for
   // one ourselves. Outlook polls GetReminders on its own; this only covers the
   // case where its call fails, or where it stops calling altogether.
@@ -25,6 +42,26 @@ console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
   const isRemindersPayload = (data) =>
     data && typeof data === "object" &&
     data.Body && Array.isArray(data.Body.Reminders);
+
+  // If GetReminders is broken on this mailbox, reminders have to come from some
+  // other OWA endpoint. Rather than guess, record which service.svc actions this
+  // session actually uses and print the list once, so the choice is informed.
+  const seenActions = new Set();
+  let discoveryTimer = null;
+
+  const noteServiceAction = (url) => {
+    const match = /[?&]action=([A-Za-z0-9_]+)/.exec(url);
+    if (!match) return;
+    if (seenActions.has(match[1])) return;
+    seenActions.add(match[1]);
+    if (discoveryTimer !== null) clearTimeout(discoveryTimer);
+    discoveryTimer = setTimeout(() => {
+      console.log(
+        "[NaggyOutlook] service.svc actions seen in this page so far:",
+        Array.from(seenActions).sort().join(", ")
+      );
+    }, 15000);
+  };
 
   let lastPayloadAt = 0;
 
@@ -60,22 +97,16 @@ console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
     const trimmed = typeof text === "string" ? text.trim() : "";
     // OWA answers errors with plain text or HTML, e.g. "An unexpected error occurred".
     if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) {
-      console.warn(
-        "[NaggyOutlook] GetReminders returned a non-JSON body, ignoring:",
-        source, url, describeBody(trimmed)
-      );
-      return false;
+      return noteFailure("non-JSON body", url, source, describeBody(trimmed));
     }
 
     let data;
     try {
       data = JSON.parse(trimmed);
     } catch (err) {
-      console.warn(
-        "[NaggyOutlook] GetReminders body looked like JSON but did not parse, ignoring:",
-        source, url, err && err.message, describeBody(trimmed)
+      return noteFailure(
+        "unparseable JSON: " + (err && err.message), url, source, describeBody(trimmed)
       );
-      return false;
     }
 
     if (!postReminders(data, source)) {
@@ -85,34 +116,72 @@ console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
     return true;
   };
 
+  // A GetReminders call failing is an Outlook-side condition, not a fault in this
+  // extension, so it is logged at log level. console.warn and console.error both
+  // get collected into the browser's extension issue list, which turns a server
+  // 500 into something that looks like a broken extension.
+  let consecutiveFailures = 0;
+  let diagnosedFailure = false;
+
+  const noteFailure = (why, url, source, detail) => {
+    consecutiveFailures += 1;
+    console.log(
+      "[NaggyOutlook] GetReminders unusable (" + why + ")",
+      "source:", source, "url:", url,
+      "consecutive failures:", consecutiveFailures,
+      detail === undefined ? "" : detail
+    );
+    if (consecutiveFailures === 3 && !diagnosedFailure) {
+      diagnosedFailure = true;
+      console.log(
+        "[NaggyOutlook] GetReminders has failed 3 times in a row. This is Outlook " +
+        "answering badly, not a parsing problem. Check the same request in the " +
+        "Network tab with this extension disabled: if it still fails, reminders " +
+        "cannot be sourced from GetReminders on this mailbox."
+      );
+    }
+    return false;
+  };
+
+  const noteSuccess = () => {
+    consecutiveFailures = 0;
+    diagnosedFailure = false;
+  };
+
   // Resolves true when a reminders payload was extracted and forwarded.
   const inspectRemindersResponse = (res, url, source) => {
+    const readBody = (response) => {
+      let clone;
+      try {
+        clone = response.clone();
+      } catch (e) {
+        return Promise.resolve(null);
+      }
+      return clone.text().catch(() => null);
+    };
+
     if (!res.ok) {
-      console.warn("[NaggyOutlook] GetReminders failed with HTTP", res.status, url);
-      return Promise.resolve(false);
+      // Read the body anyway: the 500 body is where Outlook says what went wrong.
+      return readBody(res).then((text) =>
+        noteFailure("HTTP " + res.status, url, source, describeBody(text))
+      );
     }
 
     const contentType = (res.headers && res.headers.get("content-type")) || "";
     if (contentType && !contentType.toLowerCase().includes("json")) {
-      console.warn("[NaggyOutlook] GetReminders returned content-type", contentType, "- ignoring", url);
-      return Promise.resolve(false);
+      return readBody(res).then((text) =>
+        noteFailure("content-type " + contentType, url, source, describeBody(text))
+      );
     }
 
-    let clone;
-    try {
-      clone = res.clone();
-    } catch (e) {
-      console.warn("[NaggyOutlook] could not clone GetReminders response", e);
-      return Promise.resolve(false);
-    }
-
-    return clone.text().then(
-      (text) => handleRemindersBody(text, url, source),
-      (err) => {
-        console.warn("[NaggyOutlook] could not read GetReminders body", url, err);
-        return false;
+    return readBody(res).then((text) => {
+      if (text === null) {
+        return noteFailure("body unreadable", url, source);
       }
-    );
+      const ok = handleRemindersBody(text, url, source);
+      if (ok) noteSuccess();
+      return ok;
+    });
   };
 
   // ---------------------------------------------------------------------------
@@ -168,10 +237,7 @@ console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
       credentials: "include"
     }).then(
       (res) => inspectRemindersResponse(res, template.url, "self-poll"),
-      (err) => {
-        console.warn("[NaggyOutlook] self-poll request failed", err);
-        return false;
-      }
+      (err) => noteFailure("request rejected", template.url, "self-poll", err && err.message)
     ).then((ok) => {
       replayInFlight = false;
       return ok;
@@ -215,6 +281,7 @@ console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
       const [input, init] = args;
       const url = getUrlString(input);
       if (!isGetRemindersUrl(url)) {
+        if (url.indexOf("/owa/service.svc") !== -1) noteServiceAction(url);
         return origFetch.apply(this, args);
       }
 
@@ -290,6 +357,10 @@ console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
   XMLHttpRequest.prototype.send = function (body) {
     const url = this.__naggy_url;
 
+    if (typeof url === "string" && url.indexOf("/owa/service.svc") !== -1 && !isGetRemindersUrl(url)) {
+      noteServiceAction(url);
+    }
+
     if (isGetRemindersUrl(url)) {
       console.log("[NaggyOutlook] XHR send called for GetReminders:", url);
 
@@ -302,13 +373,13 @@ console.log("[NaggyOutlook] page_hook.js loaded – patching fetch and XHR");
 
       this.addEventListener("load", function () {
         if (this.status < 200 || this.status >= 300) {
-          console.warn("[NaggyOutlook] GetReminders failed with HTTP", this.status, url);
+          noteFailure("HTTP " + this.status, url, "xhr", describeBody(this.responseText));
           return;
         }
 
         const contentType = (this.getResponseHeader("content-type") || "").toLowerCase();
         if (contentType && !contentType.includes("json")) {
-          console.warn("[NaggyOutlook] GetReminders returned content-type", contentType, "- ignoring", url);
+          noteFailure("content-type " + contentType, url, "xhr", describeBody(this.responseText));
           return;
         }
 
