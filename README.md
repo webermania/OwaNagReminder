@@ -1,6 +1,6 @@
 # OwaNagReminder
 
-Extra, hard-to-miss reminders for meetings in Outlook on the web. A small Chrome and Edge extension (Manifest V3) that opens a reminder window two minutes and fifteen seconds before a meeting starts — one that comes to the front and stays on screen until you close it, even when the Outlook tab is in the background. It runs entirely in the browser: no server, no Graph API permission, no access token.
+Extra, hard-to-miss reminders for meetings in Outlook on the web. A small Chrome and Edge extension (Manifest V3) that opens a reminder window two minutes and fifteen seconds before a meeting starts, one that comes to the front and stays on screen until you close it, even when the Outlook tab is in the background. It runs entirely in the browser: no server, no Graph API permission, no access token.
 
 ## Who it is for
 
@@ -8,7 +8,7 @@ Anyone who lives in Outlook on the web and still arrives late because the built-
 
 ## How it works
 
-Outlook on the web already asks its own server for your reminders. The extension reads a copy of that answer and schedules its own windows from it — it adds reminders, it does not change Outlook's.
+Outlook on the web already asks its own server for your reminders. The extension reads a copy of that answer and schedules its own windows from it. It adds reminders and does not change Outlook's.
 
 ```
 Outlook Web ──fetch──> Office 365
